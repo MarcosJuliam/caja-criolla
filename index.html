@@ -78,6 +78,8 @@ h2{font-family:var(--f-display);font-weight:600;font-size:13px;text-transform:up
 .seg button[aria-pressed="true"]{background:var(--accent-grad,var(--surface));box-shadow:0 1px 2px rgba(0,0,0,.12);color:var(--accent-ink)}
 .btn{appearance:none;border:0;border-radius:14px;background:var(--accent-grad,var(--accent));color:var(--accent-ink);font:700 17px var(--f-body);padding:15px 18px;min-height:54px;width:100%;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:10px}
 .btn .num{font-weight:600}
+.filebtn{position:relative;overflow:hidden}
+.filebtn input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;font-size:0}
 .btn[disabled]{opacity:.45;cursor:not-allowed}
 .btn.ghost{background:var(--accent-soft);color:var(--accent);font-size:15px;min-height:46px;padding:11px 14px}
 .btn.sazon{background:var(--sazon-soft);color:var(--ink);font-size:15px;min-height:46px;padding:11px 14px}
@@ -278,7 +280,7 @@ function saveCfg(next){
 
 /* ---------- render ---------- */
 const V=document.getElementById("view");
-function editing(){const a=document.activeElement;return !!(a&&V.contains(a)&&(a.tagName==="INPUT"||a.tagName==="TEXTAREA")&&a.type!=="date")}
+function editing(){const a=document.activeElement;return !!(a&&V.contains(a)&&(a.tagName==="INPUT"||a.tagName==="TEXTAREA")&&a.type!=="date"&&a.type!=="file")}
 let pendingRender=false;
 function render(){
   if(editing()){pendingRender=true;return}
@@ -430,7 +432,7 @@ function hora(t){if(!t)return "";return new Date(t).toLocaleTimeString("es-PR",{
 
 function rGasto(){
   const g=S.g, m=parseFloat(g.monto)||0;
-  return `<section class="card"><label class="f">Monto<input class="big" id="gMonto" inputmode="decimal" placeholder="0.00" value="${esc(g.monto)}"></label></section>
+  return scanCard()+`<section class="card"><label class="f">Monto<input class="big" id="gMonto" inputmode="decimal" placeholder="0.00" value="${esc(g.monto)}"></label></section>
   <section class="group"><h2>Categoría</h2>${chips(CATS,g.cat,"gcat")}</section>
   <section class="card">
     <label class="f">Qué compraste (opcional)<input type="text" id="gDesc" placeholder="Ej. 3 cajas de pollo" value="${esc(g.desc)}"></label>
@@ -557,6 +559,63 @@ function bajar(nombre,texto,tipo){
   setTimeout(()=>{URL.revokeObjectURL(url);a.remove()},1500);
 }
 
+/* ---------- receipt scanner (on-device OCR with Tesseract.js) ---------- */
+const TESS_URL="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js";
+let tessP=null;
+function loadTess(){if(window.Tesseract)return Promise.resolve(window.Tesseract);if(tessP)return tessP;tessP=new Promise((ok,ko)=>{const s=document.createElement("script");s.src=TESS_URL;s.async=true;s.onload=()=>window.Tesseract?ok(window.Tesseract):ko(new Error("tess"));s.onerror=()=>{tessP=null;ko(new Error("tess"))};document.head.appendChild(s)});return tessP}
+function shrink(file){return new Promise(ok=>{const url=URL.createObjectURL(file),img=new Image();img.onload=()=>{const max=1800,k=Math.min(1,max/Math.max(img.width,img.height)),c=document.createElement("canvas");c.width=Math.round(img.width*k);c.height=Math.round(img.height*k);const x=c.getContext("2d");x.filter="grayscale(1) contrast(1.25)";x.drawImage(img,0,0,c.width,c.height);URL.revokeObjectURL(url);ok(c)};img.onerror=()=>{URL.revokeObjectURL(url);ok(file)};img.src=url})}
+const RX_AMT=/(\d{1,5}(?:,\d{3})*[.,]\d{2})(?!\d)/g;
+function amtOf(s){const m=String(s).match(RX_AMT);if(!m)return null;const v=parseFloat(m[m.length-1].replace(/,(?=\d{3}\b)/g,"").replace(",","."));return isFinite(v)?v:null}
+function parseRecibo(text){
+  const lines=String(text||"").split(/\r?\n/).map(l=>l.replace(/\s+/g," ").trim()).filter(l=>l.length>1);
+  const NOITEM=/(sub\s*-?\s*total|total|ivu|tax|impuesto|cambio|change|efectivo|cash|tarjeta|visa|master|amex|discover|debit|credit|d[eé]bito|cr[eé]dito|ath|balance|pago|paid|tender|saldo|propina|tip|ahorr|saving|descuento|discount|auth|aprob|ref\b|tel\b|tel[eé]fono)/i;
+  let total=null;
+  const totLines=lines.filter(l=>/(\btotal\b|importe|amount due|a pagar|total a pagar|gran total|balance due)/i.test(l)&&!/sub\s*-?\s*total|total\s*(de\s*)?(art|items|ivu|tax)|ahorr|saving/i.test(l));
+  for(const l of totLines){const v=amtOf(l);if(v!=null&&v>0)total=v}
+  if(total==null){const all=lines.map(amtOf).filter(v=>v!=null&&v>0&&v<100000);if(all.length)total=Math.max(...all)}
+  let fecha="";const dm=String(text||"").match(/\b(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2,4})\b/);if(dm){let y=dm[3];if(y.length===2)y="20"+y;fecha=`${dm[1]}/${dm[2]}/${y}`}
+  const sup=(lines.find(l=>{const letters=(l.match(/[a-záéíóúñ]/gi)||[]).length;return letters>=3&&letters/l.length>0.5&&!/(recibo|receipt|factura|invoice|tel|www|http|\.com|fecha|date|cajer|cashier|bienvenid|welcome|gracias)/i.test(l)})||"").replace(/[^\wáéíóúñÁÉÍÓÚÑ&'.\- ]/g,"").trim().slice(0,40);
+  const items=[];
+  for(const l of lines){if(items.length>=15)break;const v=amtOf(l);if(v==null||v<=0||NOITEM.test(l))continue;const n=l.replace(RX_AMT,"").replace(/[$*#@|_=~]+/g," ").replace(/\b\d{4,}\b/g,"").replace(/\s+/g," ").trim().replace(/^[\d.\s]+(?=[a-z])/i,"");if((n.match(/[a-záéíóúñ]/gi)||[]).length<2)continue;items.push({n:n.slice(0,40),v})}
+  const t=String(text||"").toLowerCase();
+  const metodo=/\bath\b/.test(t)?"ATH Móvil":/(visa|master|amex|discover|tarjeta|debit|credit|d[eé]bito|cr[eé]dito)/.test(t)?"Tarjeta":/(efectivo|\bcash\b)/.test(t)?"Efectivo":null;
+  return {total,fecha,sup,items,metodo};
+}
+async function scanRecibo(file){
+  if(!file)return;
+  if(!navigator.onLine){toast("Escanear recibos necesita internet.");return}
+  S.scan={estado:"leyendo",pct:0};render();
+  try{
+    const T=await loadTess();
+    const img=await shrink(file);
+    const r=await T.recognize(img,"spa+eng",{logger:m=>{if(m&&m.status==="recognizing text"&&S.scan&&S.scan.estado==="leyendo"){const p=Math.round((m.progress||0)*100);if(p!==S.scan.pct){S.scan.pct=p;const el=document.getElementById("scanPct");if(el)el.textContent=p+"%"}}}});
+    const R=parseRecibo(r&&r.data&&r.data.text);
+    const g=S.g;
+    if(R.total)g.monto=R.total.toFixed(2);
+    if(R.sup)g.sup=R.sup;
+    const desc=R.items.map(i=>i.n).join(", ");
+    g.desc=(desc?desc.slice(0,110):"Compra")+(R.fecha?` (recibo ${R.fecha})`:"");
+    if(!g.cat)g.cat="Ingredientes";
+    if(R.metodo)g.metodo=R.metodo;
+    S.scan=Object.assign({estado:"listo"},R);
+  }catch(e){S.scan={estado:"error"}}
+  render();
+}
+function scanCard(){
+  const s=S.scan;
+  const pick=`<div class="two"><label class="btn ghost filebtn">Tomar foto<input type="file" accept="image/*" capture="environment" data-foto="1"></label><label class="btn ghost filebtn">Subir foto<input type="file" accept="image/*" data-foto="1"></label></div>`;
+  if(!s) return `<section class="pricefix"><span class="small"><b>¿Tienes el recibo?</b> Tómale una foto y lleno el gasto por ti. Revisas antes de guardar.</span>${pick}</section>`;
+  if(s.estado==="leyendo") return `<section class="pricefix" role="status"><span><b>Leyendo el recibo…</b> <span class="num" id="scanPct">${s.pct||0}%</span></span><span class="small muted">La primera vez tarda un poco más.</span></section>`;
+  if(s.estado==="error") return `<section class="pricefix"><span class="small"><b>No pude leer ese recibo.</b> Prueba otra foto, de cerca, derecha y con buena luz, o escribe el gasto a mano.</span>${pick}</section>`;
+  let h=`<section class="card"><div class="row"><h2 style="margin:0">Recibo leído</h2><button class="link" id="btnScanX">Quitar</button></div>`;
+  h+=`<div class="kv"><span>Suplidor</span><span>${s.sup?esc(s.sup):'<span class="muted">no lo vi</span>'}</span></div>`;
+  h+=`<div class="kv"><span>Fecha</span><span>${s.fecha?esc(s.fecha):'<span class="muted">no la vi</span>'}</span></div>`;
+  if(s.items.length) h+='<div class="lines">'+s.items.map(i=>`<div class="kv small"><span>${esc(i.n)}</span><span class="num">${money(i.v)}</span></div>`).join("")+'</div>';
+  h+=`<div class="kv" style="font-weight:700;border-top:2px dashed var(--line);padding-top:8px"><span>Total</span><span class="num">${s.total?money(s.total):"no lo vi"}</span></div>`;
+  h+=`<p class="note" style="margin:0">${s.total?"Revisa el monto, la categoría y el suplidor abajo, y toca <b>Registrar gasto</b>.":"No encontré el total. Escríbelo abajo."} Se guarda en el día de hoy.</p>${pick}</section>`;
+  return h;
+}
+
 /* ---------- events ---------- */
 document.querySelector("nav.tabs").addEventListener("click",ev=>{const b=ev.target.closest(".tab");if(!b)return;S.tab=b.dataset.tab;S.confirmDel=null;render();window.scrollTo(0,0)});
 V.addEventListener("input",ev=>{
@@ -580,6 +639,7 @@ V.addEventListener("input",ev=>{
 });
 V.addEventListener("change",ev=>{
   const t=ev.target;
+  if(t.dataset.foto!==undefined){const f=t.files&&t.files[0];t.blur();scanRecibo(f);t.value="";return}
   if(t.id==="cxImport"&&t.files&&t.files[0]){
     const f=t.files[0];t.value="";
     f.text().then(txt=>{let data;try{data=JSON.parse(txt)}catch(e){toast("Ese archivo no es un respaldo válido.");return}
@@ -679,10 +739,11 @@ V.addEventListener("click",async ev=>{
     writeEntries("ventas",entries).then(()=>{toast("Vendido · "+money(total)+(faltan?" (algo sin precio, a $0)":""));S.sel=selVacia();S.precioManual=null;S.beb={};S.cant=1;render()}).catch(e=>{toast(errMsg(e));render()});
     return;
   }
+  if(b.id==="btnScanX"){S.scan=null;render();return}
   if(b.id==="btnGasto"){
     const g=S.g, monto=round2(parseFloat(g.monto)||0); if(monto<=0||!g.cat)return;
     b.disabled=true;
-    writeEntry("gastos",{t:Date.now(),cat:g.cat,desc:g.desc.trim(),sup:g.sup.trim(),monto,metodo:g.metodo}).then(()=>{toast("Gasto registrado · "+money(monto));S.g={monto:"",cat:null,desc:"",sup:"",metodo:g.metodo};render()}).catch(e=>{toast(errMsg(e));render()});
+    writeEntry("gastos",{t:Date.now(),cat:g.cat,desc:g.desc.trim(),sup:g.sup.trim(),monto,metodo:g.metodo}).then(()=>{toast("Gasto registrado · "+money(monto));S.scan=null;S.g={monto:"",cat:null,desc:"",sup:"",metodo:g.metodo};render()}).catch(e=>{toast(errMsg(e));render()});
     return;
   }
   if(b.id==="btnMerma"){
