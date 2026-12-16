@@ -222,7 +222,7 @@ function leerRecibo_(body) {
   const props = PropertiesService.getScriptProperties();
   const llave = props.getProperty('GEMINI_KEY');
   if (!llave) return { ok: false, error: 'sin_llave' };
-  const modelo = props.getProperty('GEMINI_MODEL') || 'gemini-2.5-flash';
+  const modelo = props.getProperty('GEMINI_MODEL') || 'gemini-3.5-flash-lite';
   const img = String(body.imagen || '').replace(/^data:[^,]+,/, '');
   if (!img) return { ok: false, error: 'sin_imagen' };
   const cats = (body.categorias || []).map(String);
@@ -276,7 +276,7 @@ function leerRecibo_(body) {
 function probarGemini() {
   const llave = PropertiesService.getScriptProperties().getProperty('GEMINI_KEY');
   if (!llave) { Logger.log('Falta GEMINI_KEY en Propiedades del script.'); return; }
-  const modelo = PropertiesService.getScriptProperties().getProperty('GEMINI_MODEL') || 'gemini-2.5-flash';
+  const modelo = PropertiesService.getScriptProperties().getProperty('GEMINI_MODEL') || 'gemini-3.5-flash-lite';
   const r = UrlFetchApp.fetch('https://generativelanguage.googleapis.com/v1beta/models/' + modelo + ':generateContent', {
     method: 'post', contentType: 'application/json', headers: { 'x-goog-api-key': llave }, muteHttpExceptions: true,
     payload: JSON.stringify({ contents: [{ parts: [{ text: 'Responde solo: listo' }] }] })
