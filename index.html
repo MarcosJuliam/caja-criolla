@@ -221,7 +221,7 @@ const RAZONES=["Sobró al cierre","Se quemó","Se dañó","Error en orden","Otro
 
 const S={db:null,dbState:"cargando",cfg:null,tab:"vender",today:ymd(new Date()),
   days:{}, sel:{arroz:[],granos:[],carne:[],side:[]}, precioManual:null, beb:{}, cant:1, metodo:"Efectivo", hoyEdit:false, hoySel:[],
-  g:{monto:"",cat:null,desc:"",sup:"",metodo:"Efectivo"},
+  g:{monto:"",cat:null,desc:"",sup:"",metodo:"Efectivo",fecha:null},
   m:{comp:null,porc:1,razon:"Sobró al cierre"},
   diaFecha:null, confirmDel:null, exp:{desde:null,hasta:null,rows:null,cargando:false,fallback:null}, menuOpen:false};
 S.diaFecha=S.today; S.exp.desde=S.today.slice(0,8)+"01"; S.exp.hasta=S.today;
@@ -260,8 +260,8 @@ function errMsg(e){const c=e&&e.code;if(c==="invalid_argument")return "No tienes
 
 let q=Promise.resolve();
 function enqueue(fn){const p=q.then(fn);q=p.catch(()=>{});return p}
-function writeEntries(kind,entries){
-  const fecha=S.today, batch={};
+function writeEntries(kind,entries,dia){
+  const fecha=dia||S.today, batch={};
   entries.forEach(e=>{batch[uid()]=e});
   return enqueue(async()=>{
     const ref=S.db.doc("dias/"+fecha);
@@ -270,7 +270,7 @@ function writeEntries(kind,entries){
     else await ref.set({fecha,ventas:{},gastos:{},merma:{},[kind]:batch});
   });
 }
-function writeEntry(kind,entry){return writeEntries(kind,[entry])}
+function writeEntry(kind,entry,dia){return writeEntries(kind,[entry],dia)}
 function deleteEntry(fecha,kind,id){
   return enqueue(()=>S.db.doc("dias/"+fecha).update({[kind]:{[id]:{borrado:true}}}));
 }
@@ -437,6 +437,7 @@ function rGasto(){
   <section class="card">
     <label class="f">Qué compraste (opcional)<input type="text" id="gDesc" placeholder="Ej. 3 cajas de pollo" value="${esc(g.desc)}"></label>
     <label class="f">Suplidor (opcional)<input type="text" id="gSup" placeholder="Ej. Plaza del mercado" value="${esc(g.sup)}"></label>
+    <label class="f">Fecha del gasto<input type="date" id="gFecha" value="${g.fecha||S.today}" max="${S.today}"></label>
     ${seg(PAGOS,g.metodo,"gmetodo")}
   </section>
   <button class="btn" id="btnGasto" ${(m<=0||!g.cat||!canWrite())?"disabled":""}>Registrar gasto <span class="num">${money(m)}</span></button>`;
@@ -575,6 +576,8 @@ function fechaPR(f,txt){
   m=t.match(/\b([a-z]{3})[a-z]*[\s\-.\/]*(\d{1,2})[\s\-.,\/]+(\d{2,4})\b/);if(m&&MES[m[1]]){let y=m[3];if(y.length===2)y="20"+y;return `${MES[m[1]]}/${+m[2]}/${y}`}
   return String(txt||f||"").trim().slice(0,20);
 }
+/* M/D/YYYY → YYYY-MM-DD, only for a real calendar date. */
+function isoDe(f){const m=String(f||"").match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);if(!m)return null;const d=new Date(+m[3],+m[1]-1,+m[2]);if(d.getMonth()!==+m[1]-1||d.getDate()!==+m[2])return null;return ymd(d)}
 async function leerConIA(file){
   const c=await shrink(file,true); if(!c||!c.toDataURL) throw new Error("img");
   const r=await window.CC_DB.leerRecibo(c.toDataURL("image/jpeg",0.82),CATS);
@@ -625,8 +628,9 @@ async function scanRecibo(file){
   if(R.total)g.monto=R.total.toFixed(2);
   if(R.sup)g.sup=R.sup;
   const desc=R.items.map(i=>i.n).join(", ");
-  g.desc=(desc?desc.slice(0,110):"Compra")+(R.fecha?` (recibo ${R.fecha})`:"");
+  g.desc=desc?desc.slice(0,110):"Compra";
   if(R.cat)g.cat=R.cat; else if(!g.cat)g.cat="Ingredientes";
+  {const iso=isoDe(R.fecha);g.fecha=iso&&iso<S.today?iso:null;R.fechaFutura=!!(iso&&iso>S.today)}
   if(R.metodo)g.metodo=R.metodo;
   S.scan=Object.assign({estado:"listo",aviso},R);
   render();
@@ -644,7 +648,7 @@ function scanCard(){
   h+=`<div class="kv"><span>Fecha</span><span>${s.fecha?esc(s.fecha):'<span class="muted">no la vi</span>'}</span></div>`;
   if(s.items.length) h+='<div class="lines">'+s.items.map(i=>`<div class="kv small"><span>${esc(i.n)}</span><span class="num">${money(i.v)}</span></div>`).join("")+'</div>';
   h+=`<div class="kv" style="font-weight:700;border-top:2px dashed var(--line);padding-top:8px"><span>Total</span><span class="num">${s.total?money(s.total):"no lo vi"}</span></div>`;
-  h+=`<p class="note" style="margin:0">${s.total?"Revisa el monto, la categoría y el suplidor abajo, y toca <b>Registrar gasto</b>.":"No encontré el total. Escríbelo abajo."} Se guarda en el día de hoy.</p>${pick}</section>`;
+  h+=`<p class="note" style="margin:0">${s.total?"Revisa el monto, la categoría y el suplidor abajo, y toca <b>Registrar gasto</b>.":"No encontré el total. Escríbelo abajo."} ${S.g.fecha?`Se guarda en la fecha del recibo: <b>${esc(longDate(S.g.fecha))}</b>.`:s.fechaFutura?"La fecha del recibo sale en el futuro, así que se guarda hoy. Cámbiala abajo si hace falta.":s.fecha?"El recibo es de hoy.":"No vi la fecha: se guarda hoy. Cámbiala abajo si hace falta."}</p>${pick}</section>`;
   return h;
 }
 
@@ -678,6 +682,7 @@ V.addEventListener("change",ev=>{
       try{const n=window.CC_DB.importar(data);toast(n+" registros importados. Se están enviando a la hoja.");render()}catch(e){toast(errMsg(e))}});
     return;
   }
+  if(t.id==="gFecha"){S.g.fecha=(t.value&&t.value<S.today)?t.value:null;if(t.value>S.today)render();return}
   if(t.id==="diaFecha"&&t.value){S.diaFecha=t.value;watchDay(t.value);render()}
   if(t.id==="expDesde"&&t.value){S.exp.desde=t.value;S.exp.rows=null;render()}
   if(t.id==="expHasta"&&t.value){S.exp.hasta=t.value;S.exp.rows=null;render()}
@@ -775,7 +780,8 @@ V.addEventListener("click",async ev=>{
   if(b.id==="btnGasto"){
     const g=S.g, monto=round2(parseFloat(g.monto)||0); if(monto<=0||!g.cat)return;
     b.disabled=true;
-    writeEntry("gastos",{t:Date.now(),cat:g.cat,desc:g.desc.trim(),sup:g.sup.trim(),monto,metodo:g.metodo}).then(()=>{toast("Gasto registrado · "+money(monto));S.scan=null;S.g={monto:"",cat:null,desc:"",sup:"",metodo:g.metodo};render()}).catch(e=>{toast(errMsg(e));render()});
+    const dia=g.fecha&&g.fecha<S.today?g.fecha:S.today;
+    writeEntry("gastos",{t:Date.now(),cat:g.cat,desc:g.desc.trim(),sup:g.sup.trim(),monto,metodo:g.metodo},dia).then(()=>{toast("Gasto registrado · "+money(monto)+(dia!==S.today?" · "+longDate(dia):""));S.scan=null;S.g={monto:"",cat:null,desc:"",sup:"",metodo:g.metodo,fecha:null};render()}).catch(e=>{toast(errMsg(e));render()});
     return;
   }
   if(b.id==="btnMerma"){
