@@ -203,6 +203,19 @@
       return n;
     },
     respaldo() { const dias = {}; Object.keys(docs).forEach(p => { if (p.startsWith("dias/")) dias[p.slice(5)] = docs[p]; }); return { config: docs["config/menu"] || null, dias }; },
+    /* Sends a receipt photo to the sheet's Apps Script, which asks Gemini to read it. Never queued: needs internet now. */
+    async leerRecibo(imagen, categorias) {
+      if (!conn.url || !conn.clave) throw Object.assign(new Error("sin_conexion"), { code: "sin_conexion" });
+      const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), 45000);
+      try {
+        const r = await fetch(conn.url, { method: "POST", redirect: "follow", signal: ctl.signal, headers: { "Content-Type": "text/plain;charset=utf-8" },
+          body: JSON.stringify({ clave: conn.clave, accion: "recibo", imagen, mime: "image/jpeg", categorias }) });
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        const j = await r.json();
+        if (!j.ok) throw Object.assign(new Error(j.error || "recibo"), { code: j.error });
+        return j.recibo;
+      } finally { clearTimeout(to); }
+    },
     estado, onEstado(cb) { estadoCbs.add(cb); cb(estado()); return () => estadoCbs.delete(cb); },
     sync
   };

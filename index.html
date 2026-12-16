@@ -563,7 +563,24 @@ function bajar(nombre,texto,tipo){
 const TESS_URL="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js";
 let tessP=null;
 function loadTess(){if(window.Tesseract)return Promise.resolve(window.Tesseract);if(tessP)return tessP;tessP=new Promise((ok,ko)=>{const s=document.createElement("script");s.src=TESS_URL;s.async=true;s.onload=()=>window.Tesseract?ok(window.Tesseract):ko(new Error("tess"));s.onerror=()=>{tessP=null;ko(new Error("tess"))};document.head.appendChild(s)});return tessP}
-function shrink(file){return new Promise(ok=>{const url=URL.createObjectURL(file),img=new Image();img.onload=()=>{const max=1800,k=Math.min(1,max/Math.max(img.width,img.height)),c=document.createElement("canvas");c.width=Math.round(img.width*k);c.height=Math.round(img.height*k);const x=c.getContext("2d");x.filter="grayscale(1) contrast(1.25)";x.drawImage(img,0,0,c.width,c.height);URL.revokeObjectURL(url);ok(c)};img.onerror=()=>{URL.revokeObjectURL(url);ok(file)};img.src=url})}
+function shrink(file,color){return new Promise(ok=>{const url=URL.createObjectURL(file),img=new Image();img.onload=()=>{const max=color?1600:1800,k=Math.min(1,max/Math.max(img.width,img.height)),c=document.createElement("canvas");c.width=Math.round(img.width*k);c.height=Math.round(img.height*k);const x=c.getContext("2d");if(!color)x.filter="grayscale(1) contrast(1.25)";x.drawImage(img,0,0,c.width,c.height);URL.revokeObjectURL(url);ok(c)};img.onerror=()=>{URL.revokeObjectURL(url);ok(null)};img.src=url})}
+/* Gemini answers YYYY-MM-DD; show it the way people here write dates. */
+function fechaPR(f){const m=String(f||"").match(/^(\d{4})-(\d{2})-(\d{2})$/);return m?`${+m[2]}/${+m[3]}/${m[1]}`:String(f||"")}
+async function leerConIA(file){
+  const c=await shrink(file,true); if(!c||!c.toDataURL) throw new Error("img");
+  const r=await window.CC_DB.leerRecibo(c.toDataURL("image/jpeg",0.82),CATS);
+  const total=Number(r.total)>0?round2(Number(r.total)):null;
+  const items=(r.articulos||[]).filter(i=>i&&i.n).slice(0,15).map(i=>({n:String(i.n).slice(0,40),v:Number(i.v)||0}));
+  const metodo=PAGOS.includes(r.metodo)?r.metodo:null;
+  const cat=CATS.includes(r.categoria)?r.categoria:null;
+  return {total,fecha:fechaPR(r.fecha),sup:String(r.suplidor||"").trim().slice(0,40),items,metodo,cat,confianza:r.confianza||"",ia:true};
+}
+async function leerConOCR(file){
+  const T=await loadTess();
+  const img=(await shrink(file,false))||file;
+  const r=await T.recognize(img,"spa+eng",{logger:m=>{if(m&&m.status==="recognizing text"&&S.scan&&S.scan.estado==="leyendo"){const p=Math.round((m.progress||0)*100);if(p!==S.scan.pct){S.scan.pct=p;const el=document.getElementById("scanPct");if(el)el.textContent=p+"%"}}}});
+  return parseRecibo(r&&r.data&&r.data.text);
+}
 const RX_AMT=/(\d{1,5}(?:,\d{3})*[.,]\d{2})(?!\d)/g;
 function amtOf(s){const m=String(s).match(RX_AMT);if(!m)return null;const v=parseFloat(m[m.length-1].replace(/,(?=\d{3}\b)/g,"").replace(",","."));return isFinite(v)?v:null}
 function parseRecibo(text){
@@ -584,30 +601,36 @@ function parseRecibo(text){
 async function scanRecibo(file){
   if(!file)return;
   if(!navigator.onLine){toast("Escanear recibos necesita internet.");return}
-  S.scan={estado:"leyendo",pct:0};render();
-  try{
-    const T=await loadTess();
-    const img=await shrink(file);
-    const r=await T.recognize(img,"spa+eng",{logger:m=>{if(m&&m.status==="recognizing text"&&S.scan&&S.scan.estado==="leyendo"){const p=Math.round((m.progress||0)*100);if(p!==S.scan.pct){S.scan.pct=p;const el=document.getElementById("scanPct");if(el)el.textContent=p+"%"}}}});
-    const R=parseRecibo(r&&r.data&&r.data.text);
-    const g=S.g;
-    if(R.total)g.monto=R.total.toFixed(2);
-    if(R.sup)g.sup=R.sup;
-    const desc=R.items.map(i=>i.n).join(", ");
-    g.desc=(desc?desc.slice(0,110):"Compra")+(R.fecha?` (recibo ${R.fecha})`:"");
-    if(!g.cat)g.cat="Ingredientes";
-    if(R.metodo)g.metodo=R.metodo;
-    S.scan=Object.assign({estado:"listo"},R);
-  }catch(e){S.scan={estado:"error"}}
+  const cx=window.CC_DB.estado();
+  S.scan={estado:"leyendo",pct:0,ia:cx.conectado};render();
+  let R=null,aviso="";
+  if(cx.conectado){
+    try{R=await leerConIA(file)}
+    catch(e){const c=e&&e.code;aviso=c==="sin_llave"?"La lectura inteligente no está activada en la hoja. Usé la lectura básica.":c==="limite"?"Se llegó al límite gratis de hoy. Usé la lectura básica.":c==="clave"?"":"La lectura inteligente falló. Usé la lectura básica.";}
+  }
+  if(!R){
+    S.scan={estado:"leyendo",pct:0,ia:false};render();
+    try{R=await leerConOCR(file)}catch(e){S.scan={estado:"error"};render();return}
+  }
+  const g=S.g;
+  if(R.total)g.monto=R.total.toFixed(2);
+  if(R.sup)g.sup=R.sup;
+  const desc=R.items.map(i=>i.n).join(", ");
+  g.desc=(desc?desc.slice(0,110):"Compra")+(R.fecha?` (recibo ${R.fecha})`:"");
+  if(R.cat)g.cat=R.cat; else if(!g.cat)g.cat="Ingredientes";
+  if(R.metodo)g.metodo=R.metodo;
+  S.scan=Object.assign({estado:"listo",aviso},R);
   render();
 }
 function scanCard(){
   const s=S.scan;
   const pick=`<div class="two"><label class="btn ghost filebtn">Tomar foto<input type="file" accept="image/*" capture="environment" data-foto="1"></label><label class="btn ghost filebtn">Subir foto<input type="file" accept="image/*" data-foto="1"></label></div>`;
   if(!s) return `<section class="pricefix"><span class="small"><b>¿Tienes el recibo?</b> Tómale una foto y lleno el gasto por ti. Revisas antes de guardar.</span>${pick}</section>`;
-  if(s.estado==="leyendo") return `<section class="pricefix" role="status"><span><b>Leyendo el recibo…</b> <span class="num" id="scanPct">${s.pct||0}%</span></span><span class="small muted">La primera vez tarda un poco más.</span></section>`;
+  if(s.estado==="leyendo") return s.ia?`<section class="pricefix" role="status"><span><b>Leyendo el recibo…</b></span><span class="small muted">Unos segundos.</span></section>`:`<section class="pricefix" role="status"><span><b>Leyendo el recibo…</b> <span class="num" id="scanPct">${s.pct||0}%</span></span><span class="small muted">La primera vez tarda un poco más.</span></section>`;
   if(s.estado==="error") return `<section class="pricefix"><span class="small"><b>No pude leer ese recibo.</b> Prueba otra foto, de cerca, derecha y con buena luz, o escribe el gasto a mano.</span>${pick}</section>`;
-  let h=`<section class="card"><div class="row"><h2 style="margin:0">Recibo leído</h2><button class="link" id="btnScanX">Quitar</button></div>`;
+  let h=`<section class="card"><div class="row"><h2 style="margin:0">Recibo leído${s.ia?' <span class="pill">IA</span>':""}</h2><button class="link" id="btnScanX">Quitar</button></div>`;
+  if(s.aviso) h+=`<div class="small muted">${esc(s.aviso)}</div>`;
+  if(s.ia&&s.confianza==="baja") h+=`<div class="small" style="color:var(--sazon)">La foto no se ve muy clara. Revisa bien los números.</div>`;
   h+=`<div class="kv"><span>Suplidor</span><span>${s.sup?esc(s.sup):'<span class="muted">no lo vi</span>'}</span></div>`;
   h+=`<div class="kv"><span>Fecha</span><span>${s.fecha?esc(s.fecha):'<span class="muted">no la vi</span>'}</span></div>`;
   if(s.items.length) h+='<div class="lines">'+s.items.map(i=>`<div class="kv small"><span>${esc(i.n)}</span><span class="num">${money(i.v)}</span></div>`).join("")+'</div>';

@@ -6,6 +6,13 @@
  * 3. Implementar → Nueva implementación → Aplicación web
  *    · Ejecutar como: Yo   · Quién tiene acceso: Cualquier usuario
  * 4. Copia la URL que termina en /exec y pégala en la app (Más → Conexión).
+ *
+ * Leer recibos con IA (Gemini):
+ * 5. Saca una llave gratis en https://aistudio.google.com/apikey
+ * 6. Aquí en Apps Script: ⚙ Configuración del proyecto → Propiedades del script →
+ *    Añadir propiedad:  GEMINI_KEY = (tu llave)
+ * 7. Implementar → Gestionar implementaciones → ✎ → Versión: Nueva → Implementar.
+ *    (La URL /exec no cambia.) La primera vez Google pide permiso para "conectarse a un servicio externo": acéptalo.
  */
 const CLAVE = 'CAMBIA-ESTA-CLAVE';
 const ZONA = 'America/Puerto_Rico';
@@ -65,6 +72,7 @@ function doPost(e) {
   try {
     const body = JSON.parse(e.postData.contents || '{}');
     if (body.clave !== CLAVE) return json_({ ok: false, error: 'clave' });
+    if (body.accion === 'recibo') { lock.releaseLock(); return json_(leerRecibo_(body)); }
     const ss = SpreadsheetApp.getActiveSpreadsheet();
     const equipo = String(body.equipo || '').slice(0, 40);
     const hechos = [];
@@ -190,6 +198,90 @@ function leerDias_(ss, desde, hasta) {
     });
   }
   return out;
+}
+
+/* ---------- Recibos con Gemini ---------- */
+// Lo que ya hay en la hoja de Gastos le da contexto: suplidores conocidos (los que más usas primero)
+// y qué categoría les sueles poner. Cada gasto que corriges y guardas le enseña para el próximo recibo.
+function contextoGastos_(ss) {
+  const sh = ss.getSheetByName(HOJAS.gastos.nombre);
+  if (!sh || sh.getLastRow() < 2) return [];
+  const cols = HOJAS.gastos.cols, n = Math.min(sh.getLastRow() - 1, 1500);
+  const vals = sh.getRange(sh.getLastRow() - n + 1, 1, n, cols.length).getValues();
+  const iS = cols.indexOf('Suplidor'), iC = cols.indexOf('Categoría'), m = {};
+  vals.forEach(r => {
+    const s = String(r[iS] || '').trim(); if (!s) return;
+    const k = s.toLowerCase(), x = m[k] || (m[k] = { nombre: s, veces: 0, cats: {} });
+    x.veces++; const c = String(r[iC] || ''); if (c) x.cats[c] = (x.cats[c] || 0) + 1;
+  });
+  return Object.keys(m).map(k => m[k]).sort((a, b) => b.veces - a.veces).slice(0, 60)
+    .map(x => x.nombre + ' → ' + Object.keys(x.cats).sort((a, b) => x.cats[b] - x.cats[a])[0]);
+}
+
+function leerRecibo_(body) {
+  const props = PropertiesService.getScriptProperties();
+  const llave = props.getProperty('GEMINI_KEY');
+  if (!llave) return { ok: false, error: 'sin_llave' };
+  const modelo = props.getProperty('GEMINI_MODEL') || 'gemini-2.5-flash';
+  const img = String(body.imagen || '').replace(/^data:[^,]+,/, '');
+  if (!img) return { ok: false, error: 'sin_imagen' };
+  const cats = (body.categorias || []).map(String);
+  let sups = [];
+  try { sups = contextoGastos_(SpreadsheetApp.getActiveSpreadsheet()); } catch (e) {}
+  const hoy = Utilities.formatDate(new Date(), ZONA, 'yyyy-MM-dd');
+  const prompt = [
+    'Eres el asistente de un negocio de comida criolla en Puerto Rico. Lee la foto de este recibo de compra (gasto del negocio).',
+    'Puede estar en español o inglés, arrugado, torcido o con poca luz. Hoy es ' + hoy + '.',
+    'Reglas:',
+    '- total: el TOTAL FINAL pagado, con IVU/tax incluido. No uses subtotal, cambio, efectivo entregado ni "you saved".',
+    '- fecha: la fecha de la compra en formato YYYY-MM-DD. En Puerto Rico las fechas suelen venir MM/DD/YYYY. Si no se ve, deja vacío.',
+    '- suplidor: el nombre del negocio que vendió. Si se parece a uno de los suplidores conocidos, usa EXACTAMENTE ese nombre.',
+    '- categoria: escoge UNA de esta lista: ' + cats.join(', ') + '. Si el suplidor es conocido, prefiere la categoría que se le suele poner.',
+    '- metodo: Efectivo, ATH Móvil o Tarjeta según el recibo; vacío si no se sabe.',
+    '- articulos: hasta 15 líneas compradas, con nombre corto y legible (expande abreviaturas obvias, ej. "PLLO MUSLO" → "Pollo muslo") y su precio total de línea.',
+    '- Si algo no se lee con seguridad, déjalo vacío en vez de inventarlo. confianza: alta, media o baja.',
+    sups.length ? 'Suplidores conocidos (nombre → categoría usual):\n' + sups.join('\n') : 'Todavía no hay suplidores conocidos.'
+  ].join('\n');
+  const schema = {
+    type: 'OBJECT',
+    properties: {
+      suplidor: { type: 'STRING' }, fecha: { type: 'STRING' }, total: { type: 'NUMBER' },
+      categoria: { type: 'STRING', enum: cats.length ? cats : undefined }, metodo: { type: 'STRING' },
+      articulos: { type: 'ARRAY', items: { type: 'OBJECT', properties: { n: { type: 'STRING' }, v: { type: 'NUMBER' } }, required: ['n', 'v'] } },
+      confianza: { type: 'STRING', enum: ['alta', 'media', 'baja'] }
+    },
+    required: ['suplidor', 'fecha', 'total', 'categoria', 'articulos', 'confianza']
+  };
+  if (!cats.length) delete schema.properties.categoria.enum;
+  const payload = {
+    contents: [{ parts: [{ text: prompt }, { inline_data: { mime_type: body.mime || 'image/jpeg', data: img } }] }],
+    generationConfig: { temperature: 0, responseMimeType: 'application/json', responseSchema: schema }
+  };
+  const r = UrlFetchApp.fetch('https://generativelanguage.googleapis.com/v1beta/models/' + modelo + ':generateContent', {
+    method: 'post', contentType: 'application/json', payload: JSON.stringify(payload),
+    headers: { 'x-goog-api-key': llave }, muteHttpExceptions: true
+  });
+  const code = r.getResponseCode();
+  if (code !== 200) return { ok: false, error: code === 429 ? 'limite' : 'gemini_' + code, detalle: r.getContentText().slice(0, 300) };
+  try {
+    const j = JSON.parse(r.getContentText());
+    const t = j.candidates[0].content.parts.map(p => p.text || '').join('');
+    return { ok: true, recibo: JSON.parse(t), modelo: modelo };
+  } catch (e) {
+    return { ok: false, error: 'respuesta' };
+  }
+}
+
+// Para probar desde el editor: corre esta función y mira el registro. Solo confirma que la llave funciona.
+function probarGemini() {
+  const llave = PropertiesService.getScriptProperties().getProperty('GEMINI_KEY');
+  if (!llave) { Logger.log('Falta GEMINI_KEY en Propiedades del script.'); return; }
+  const modelo = PropertiesService.getScriptProperties().getProperty('GEMINI_MODEL') || 'gemini-2.5-flash';
+  const r = UrlFetchApp.fetch('https://generativelanguage.googleapis.com/v1beta/models/' + modelo + ':generateContent', {
+    method: 'post', contentType: 'application/json', headers: { 'x-goog-api-key': llave }, muteHttpExceptions: true,
+    payload: JSON.stringify({ contents: [{ parts: [{ text: 'Responde solo: listo' }] }] })
+  });
+  Logger.log(r.getResponseCode() + ' ' + r.getContentText().slice(0, 300));
 }
 
 function round2_(n) { return Math.round(n * 100) / 100; }
