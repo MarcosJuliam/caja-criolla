@@ -565,7 +565,16 @@ let tessP=null;
 function loadTess(){if(window.Tesseract)return Promise.resolve(window.Tesseract);if(tessP)return tessP;tessP=new Promise((ok,ko)=>{const s=document.createElement("script");s.src=TESS_URL;s.async=true;s.onload=()=>window.Tesseract?ok(window.Tesseract):ko(new Error("tess"));s.onerror=()=>{tessP=null;ko(new Error("tess"))};document.head.appendChild(s)});return tessP}
 function shrink(file,color){return new Promise(ok=>{const url=URL.createObjectURL(file),img=new Image();img.onload=()=>{const max=color?1600:1800,k=Math.min(1,max/Math.max(img.width,img.height)),c=document.createElement("canvas");c.width=Math.round(img.width*k);c.height=Math.round(img.height*k);const x=c.getContext("2d");if(!color)x.filter="grayscale(1) contrast(1.25)";x.drawImage(img,0,0,c.width,c.height);URL.revokeObjectURL(url);ok(c)};img.onerror=()=>{URL.revokeObjectURL(url);ok(null)};img.src=url})}
 /* Gemini answers YYYY-MM-DD; show it the way people here write dates. */
-function fechaPR(f){const m=String(f||"").match(/^(\d{4})-(\d{2})-(\d{2})$/);return m?`${+m[2]}/${+m[3]}/${m[1]}`:String(f||"")}
+function fechaPR(f,txt){
+  let m=String(f||"").match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);if(m)return `${+m[2]}/${+m[3]}/${m[1]}`;
+  /* Fallback: parse the date exactly as printed on the receipt (MM/DD/YY, DEC 15 2026, 15-DIC-26...). */
+  const t=String(txt||f||"").toLowerCase();
+  m=t.match(/\b(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2,4})\b/);if(m){let y=m[3];if(y.length===2)y="20"+y;return `${+m[1]}/${+m[2]}/${y}`}
+  const MES={ene:1,jan:1,feb:2,mar:3,abr:4,apr:4,may:5,jun:6,jul:7,ago:8,aug:8,sep:9,set:9,oct:10,nov:11,dic:12,dec:12};
+  m=t.match(/\b(\d{1,2})[\s\-.\/]*([a-z]{3})[a-z]*[\s\-.,\/]*(\d{2,4})\b/);if(m&&MES[m[2]]){let y=m[3];if(y.length===2)y="20"+y;return `${MES[m[2]]}/${+m[1]}/${y}`}
+  m=t.match(/\b([a-z]{3})[a-z]*[\s\-.\/]*(\d{1,2})[\s\-.,\/]+(\d{2,4})\b/);if(m&&MES[m[1]]){let y=m[3];if(y.length===2)y="20"+y;return `${MES[m[1]]}/${+m[2]}/${y}`}
+  return String(txt||f||"").trim().slice(0,20);
+}
 async function leerConIA(file){
   const c=await shrink(file,true); if(!c||!c.toDataURL) throw new Error("img");
   const r=await window.CC_DB.leerRecibo(c.toDataURL("image/jpeg",0.82),CATS);
@@ -573,7 +582,7 @@ async function leerConIA(file){
   const items=(r.articulos||[]).filter(i=>i&&i.n).slice(0,15).map(i=>({n:String(i.n).slice(0,40),v:Number(i.v)||0}));
   const metodo=PAGOS.includes(r.metodo)?r.metodo:null;
   const cat=CATS.includes(r.categoria)?r.categoria:null;
-  return {total,fecha:fechaPR(r.fecha),sup:String(r.suplidor||"").trim().slice(0,40),items,metodo,cat,confianza:r.confianza||"",ia:true};
+  return {total,fecha:fechaPR(r.fecha,r.fecha_texto),sup:String(r.suplidor||"").trim().slice(0,40),items,metodo,cat,confianza:r.confianza||"",ia:true};
 }
 async function leerConOCR(file){
   const T=await loadTess();

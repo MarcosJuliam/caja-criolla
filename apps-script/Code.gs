@@ -234,7 +234,8 @@ function leerRecibo_(body) {
     'Puede estar en español o inglés, arrugado, torcido o con poca luz. Hoy es ' + hoy + '.',
     'Reglas:',
     '- total: el TOTAL FINAL pagado, con IVU/tax incluido. No uses subtotal, cambio, efectivo entregado ni "you saved".',
-    '- fecha: la fecha de la compra en formato YYYY-MM-DD. En Puerto Rico las fechas suelen venir MM/DD/YYYY. Si no se ve, deja vacío.',
+    '- fecha_texto: copia EXACTAMENTE como aparece la fecha impresa en el recibo (ej. "12/15/26", "DEC 15 2026", "15-DIC-2026", "2026-12-15 14:32"). Búscala en todo el recibo: arriba junto al nombre, junto a la hora, junto al número de recibo/transacción, o abajo cerca del total o del pie. Casi todos los recibos tienen fecha; solo déjalo vacío si de verdad no aparece.',
+    '- fecha: esa misma fecha convertida a YYYY-MM-DD. En Puerto Rico y EE.UU. las fechas con barras son MM/DD/AA o MM/DD/AAAA (mes primero). Un año de 2 dígitos es 20AA. La compra no puede ser después de hoy.',
     '- suplidor: el nombre del negocio que vendió. Si se parece a uno de los suplidores conocidos, usa EXACTAMENTE ese nombre.',
     '- categoria: escoge UNA de esta lista: ' + cats.join(', ') + '. Si el suplidor es conocido, prefiere la categoría que se le suele poner.',
     '- metodo: Efectivo, ATH Móvil o Tarjeta según el recibo; vacío si no se sabe.',
@@ -245,12 +246,12 @@ function leerRecibo_(body) {
   const schema = {
     type: 'OBJECT',
     properties: {
-      suplidor: { type: 'STRING' }, fecha: { type: 'STRING' }, total: { type: 'NUMBER' },
+      suplidor: { type: 'STRING' }, fecha_texto: { type: 'STRING' }, fecha: { type: 'STRING' }, total: { type: 'NUMBER' },
       categoria: { type: 'STRING', enum: cats.length ? cats : undefined }, metodo: { type: 'STRING' },
       articulos: { type: 'ARRAY', items: { type: 'OBJECT', properties: { n: { type: 'STRING' }, v: { type: 'NUMBER' } }, required: ['n', 'v'] } },
       confianza: { type: 'STRING', enum: ['alta', 'media', 'baja'] }
     },
-    required: ['suplidor', 'fecha', 'total', 'categoria', 'articulos', 'confianza']
+    required: ['suplidor', 'fecha_texto', 'fecha', 'total', 'categoria', 'articulos', 'confianza']
   };
   if (!cats.length) delete schema.properties.categoria.enum;
   const payload = {
